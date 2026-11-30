@@ -107,3 +107,7 @@ InitTestScene*.unity*
 
 # Auto-generated cache in Assets folder
 /[Aa]ssets/[Ss]ceneDependencyCache*
+
+# Local playable build and distribution archive
+/unity项目一第一关/
+/unity项目一第一关.zip

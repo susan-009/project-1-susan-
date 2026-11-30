@@ -54,10 +54,9 @@ public static class SetupTorchRegions
             report.AppendLine(torch.name + " -> " + region.name);
             report.AppendLine("Center=" + region.transform.position + "; Size=" + region.regionSize);
             report.AppendLine("Light=" + region.RegionLight.lightType + "; starts enabled=" + region.RegionLight.enabled);
-            Require(region.RegionLight.lightType == Light2D.LightType.Freeform, "Region must use a shaped light.");
-            var layers = new SerializedObject(region.RegionLight).FindProperty("m_ApplyToSortingLayers");
-            Require(layers != null && layers.arraySize > 0, "Region needs target sprite sorting layers.");
+            ValidateRegionLight(region);
             TorchLightRegion prison = EnsurePrisonRegion(torch.gameObject.scene);
+            ValidateRegionLight(prison);
             report.AppendLine(prison.name + ": startsLit=" + prison.startsLit +
                 "; Center=" + prison.transform.position + "; Size=" + prison.regionSize);
             GameObject rabbit = GameObject.Find("animal");
@@ -72,6 +71,7 @@ public static class SetupTorchRegions
             {
                 EnsureSecondRegion(second, region);
                 TorchLightRegion upper = second.lightRegion;
+                ValidateRegionLight(upper);
                 Require(upper != region && upper != prison, "Each torch needs its own light region.");
                 Require(upper.ContainsWorldPoint(second.transform.position), "The upper region must include torch 2.");
                 report.AppendLine(second.name + " -> " + upper.name + "; startsLit=" + upper.startsLit +
@@ -90,22 +90,20 @@ public static class SetupTorchRegions
                     (second == null || lowerRight != second.lightRegion), "Torch 3 needs its own light region.");
                 Require(!lowerRight.startsLit && lowerRight.ContainsWorldPoint(third.transform.position),
                     "The right region must start dark and include torch 3.");
-                Require(lowerRight.RegionLight.lightType == Light2D.LightType.Freeform,
-                    "The right region needs a shaped light.");
+                ValidateRegionLight(lowerRight);
                 report.AppendLine(third.name + " -> " + lowerRight.name + "; startsLit=" + lowerRight.startsLit +
                     "; Center=" + lowerRight.transform.position + "; Size=" + lowerRight.regionSize);
-                if (!SessionState.GetBool("TorchRegions.ThirdChecksV1", false))
-                {
-                    string result = CheckIndependentRegions(third);
-                    File.WriteAllText("Library/Torch3RegionStateChecks.txt", DateTime.Now.ToString("s") + "\n" + result);
-                    SessionState.SetBool("TorchRegions.ThirdChecksV1", true);
-                }
             }
-            if (!SessionState.GetBool("TorchRegions.ChecksV2", false))
+            if (!SessionState.GetBool("TorchRegions.ChecksV3", false))
             {
-                string result = CheckIndependentRegions(torch);
-                File.WriteAllText("Library/TorchRegionStateChecks.txt", DateTime.Now.ToString("s") + "\n" + result);
-                SessionState.SetBool("TorchRegions.ChecksV2", true);
+                var checks = new StringBuilder(DateTime.Now.ToString("s") + "\n");
+                foreach (SensorTorch source in new[] { torch, second, third }.Where(t => t != null))
+                {
+                    checks.AppendLine(source.name + ": " + CheckIndependentRegions(source, false));
+                    checks.AppendLine(source.name + ": " + CheckIndependentRegions(source, true));
+                }
+                File.WriteAllText("Library/TorchRegionStateChecks.txt", checks.ToString());
+                SessionState.SetBool("TorchRegions.ChecksV3", true);
             }
             report.AppendLine("PASS connection and light configuration.");
         }
@@ -225,7 +223,17 @@ public static class SetupTorchRegions
         return go != null ? go.GetComponent<Collider2D>() : null;
     }
 
-    private static string CheckIndependentRegions(SensorTorch source)
+    private static void ValidateRegionLight(TorchLightRegion region)
+    {
+        Require(region != null && region.RegionLight != null, "Region needs a linked Light2D.");
+        Light2D light = region.RegionLight;
+        Require(light.lightType == Light2D.LightType.Point || light.lightType == Light2D.LightType.Freeform,
+            "Region must use a point or freeform light.");
+        var layers = new SerializedObject(light).FindProperty("m_ApplyToSortingLayers");
+        Require(layers != null && layers.arraySize > 0, "Region needs target sprite sorting layers.");
+    }
+
+    private static string CheckIndependentRegions(SensorTorch source, bool elliptical)
     {
         GameObject a = new GameObject("Region A Check");
         GameObject b = new GameObject("Region B Check");
@@ -239,7 +247,13 @@ public static class SetupTorchRegions
         {
             TorchLightRegion first = a.AddComponent<TorchLightRegion>();
             TorchLightRegion second = b.AddComponent<TorchLightRegion>();
+            var settings = new SerializedObject(first);
+            settings.FindProperty("lightRadius").floatValue = 2f;
+            settings.FindProperty("lightHeight").floatValue = elliptical ? 2f : 0f;
+            settings.ApplyModifiedPropertiesWithoutUndo();
             first.ConfigureLight(); second.ConfigureLight();
+            Require(first.RegionLight.lightType == (elliptical ? Light2D.LightType.Freeform : Light2D.LightType.Point),
+                "Circular and elliptical regions must retain their configured light type.");
             TorchLightRegion litAtStart = initial.AddComponent<TorchLightRegion>();
             litAtStart.startsLit = true;
             typeof(TorchLightRegion).GetMethod("Awake", System.Reflection.BindingFlags.Instance |
@@ -272,12 +286,16 @@ public static class SetupTorchRegions
             torch.RefreshVisual(false);
             Require(first.IsLit && first.RegionLight.enabled && !torch.TryIgnite(), "The first area must stay lit.");
             Vector2 center = first.transform.position;
-            Require(first.ContainsWorldPoint(center + Vector2.up * (first.regionSize.y * 0.49f)) &&
-                first.ContainsWorldPoint(center - Vector2.up * (first.regionSize.y * 0.49f)),
-                "The region must cover both ceiling and floor.");
-            Require(!first.ContainsWorldPoint(center + Vector2.right * first.regionSize.x),
-                "The area must have a finite boundary.");
-            return "PASS V2: prison starts lit; torch regions start dark; selection only lights sensor; swept hit lights region A; region B stays dark; illumination persists; full-height bounded shape.";
+            float heightRadius = elliptical ? 1f : 2f;
+            Require(first.ContainsWorldPoint(center + Vector2.right * 1.8f) &&
+                first.ContainsWorldPoint(center + Vector2.up * (heightRadius * 0.9f)),
+                "Points inside the configured radii must be illuminated.");
+            Require(!first.ContainsWorldPoint(center + Vector2.right * 2.2f) &&
+                !first.ContainsWorldPoint(center + Vector2.up * (heightRadius * 1.1f)),
+                "Points outside the configured radii must remain outside the region.");
+            return "PASS V3 (" + (elliptical ? "elliptical freeform" : "circular point") +
+                "): prison starts lit; torch regions start dark; selection only lights sensor; " +
+                "swept hit lights linked region only; illumination persists; configured radii are respected.";
         }
         finally { Object.DestroyImmediate(t); Object.DestroyImmediate(a); Object.DestroyImmediate(b); Object.DestroyImmediate(initial); }
     }

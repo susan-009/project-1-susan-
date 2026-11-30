@@ -4,6 +4,10 @@ using UnityEngine;
 public sealed class PlayerSpiritFollowers : MonoBehaviour
 {
     [SerializeField] private Transform[] spirits;
+    [SerializeField, Min(0f), Tooltip("Extra screen pixels around selected fire for starting an aim drag.")]
+    private float fireClickPadding = 18f;
+    [SerializeField, Min(1f), Tooltip("Minimum width and height in screen pixels of selected fire's click area.")]
+    private float fireClickMinSize = 48f;
     private enum FireState { Following, Ready, Flying, Returning }
 
     private const float DragThreshold = 8f;
@@ -25,6 +29,7 @@ public sealed class PlayerSpiritFollowers : MonoBehaviour
     private SpriteRenderer wingSprite;
     private Transform fire;
     private SpriteRenderer fireSprite;
+    private SpriteRenderer fireClickSprite;
     private TrajectoryPredictor preview;
     private Camera aimCamera;
     private FireState fireState;
@@ -185,13 +190,18 @@ public sealed class PlayerSpiritFollowers : MonoBehaviour
 
     private void UpdateFire(bool playerStopped)
     {
+        TickFire(playerStopped, Input.mousePosition, Input.GetMouseButtonDown(0), Input.GetMouseButtonUp(0), Time.deltaTime);
+    }
+
+    private void TickFire(bool playerStopped, Vector2 mouse, bool pointerDown, bool pointerUp, float deltaTime)
+    {
         if (fire == null || fireSprite == null || aimCamera == null)
             return;
 
         Vector3 readyPosition = SelectedPosition(fire);
         if (fireState == FireState.Flying)
         {
-            flightTime = Mathf.Min(flightTime + Time.deltaTime, FlightDuration);
+            flightTime = Mathf.Min(flightTime + deltaTime, FlightDuration);
             Vector3 nextPosition = FlightPoint(launchPosition, launchVelocity, flightTime);
             if (TryBurnTarget(nextPosition))
             {
@@ -206,27 +216,23 @@ public sealed class PlayerSpiritFollowers : MonoBehaviour
 
         if (fireState == FireState.Returning)
         {
-            fire.position = Vector3.MoveTowards(fire.position, readyPosition, ReturnSpeed * Time.deltaTime);
+            fire.position = Vector3.MoveTowards(fire.position, readyPosition, ReturnSpeed * deltaTime);
             if (fire.position == readyPosition)
                 fireState = FireState.Ready;
             return;
         }
 
-        Vector3 mouse = Input.mousePosition;
-        if (Input.GetMouseButtonDown(0))
+        if (fireState == FireState.Ready) fire.position = readyPosition;
+        if (pointerDown)
         {
-            mouse.z = aimCamera.WorldToScreenPoint(fire.position).z;
-            Vector3 world = aimCamera.ScreenToWorldPoint(mouse);
-            Bounds bounds = fireSprite.bounds;
-            bool hit = bounds.SqrDistance(new Vector3(world.x, world.y, bounds.center.z)) < 0.0025f;
+            bool hit = HitFire(mouse, false);
             if (hit && fireState == FireState.Following && playerStopped)
             {
                 fireState = FireState.Ready;
                 fire.position = readyPosition;
                 return;
             }
-            pressingFire = hit && fireState == FireState.Ready;
-            pressPosition = mouse;
+            BeginFireAim(mouse);
         }
 
         if (fireState != FireState.Ready)
@@ -240,7 +246,7 @@ public sealed class PlayerSpiritFollowers : MonoBehaviour
         bool aiming = drag.sqrMagnitude >= DragThreshold * DragThreshold;
         float unitsPerPixel = 2f * aimCamera.orthographicSize / aimCamera.pixelHeight;
         Vector3 velocity = Vector2.ClampMagnitude(drag * unitsPerPixel * 6f, 12f);
-        if (Input.GetMouseButtonUp(0))
+        if (pointerUp)
         {
             pressingFire = false;
             if (preview != null)
@@ -255,18 +261,78 @@ public sealed class PlayerSpiritFollowers : MonoBehaviour
             flightTime = 0f;
             fireState = FireState.Flying;
         }
-        else if (aiming && preview != null)
-        {
-            preview.Show();
-            const int samples = 20;
-            preview.line.positionCount = samples;
-            for (int i = 0; i < samples; i++)
-                preview.line.SetPosition(i, FlightPoint(fire.position, velocity, FlightDuration * i / (samples - 1)));
-        }
         else if (preview != null)
         {
-            preview.Hide();
+            ShowFirePreview(velocity);
         }
+    }
+
+    public bool IsPointerOnReadyFire(Vector2 screenPosition)
+    {
+        return fireState == FireState.Ready && player != null && player.enabled &&
+            !player.IsLevelComplete && !player.IsShowingPillars && HitFire(screenPosition, true);
+    }
+
+    private bool HitFire(Vector2 screenPosition, bool expanded)
+    {
+        if (fire == null || aimCamera == null ||
+            !aimCamera.pixelRect.Contains(screenPosition)) return false;
+        SpriteRenderer visual = GetFireClickVisual();
+        if (visual == null) return false;
+        Bounds bounds = visual.bounds;
+        if (!expanded)
+        {
+            float depth = aimCamera.WorldToScreenPoint(fire.position).z;
+            Vector3 world = aimCamera.ScreenToWorldPoint(new Vector3(screenPosition.x, screenPosition.y, depth));
+            return bounds.SqrDistance(new Vector3(world.x, world.y, bounds.center.z)) < 0.0025f;
+        }
+        if (aimCamera.WorldToScreenPoint(bounds.center).z <= 0f) return false;
+        Vector2 min = new Vector2(float.PositiveInfinity, float.PositiveInfinity);
+        Vector2 max = new Vector2(float.NegativeInfinity, float.NegativeInfinity);
+        for (int i = 0; i < 8; i++)
+        {
+            Vector3 corner = bounds.center + Vector3.Scale(bounds.extents,
+                new Vector3((i & 1) == 0 ? -1f : 1f, (i & 2) == 0 ? -1f : 1f, (i & 4) == 0 ? -1f : 1f));
+            Vector2 projected = aimCamera.WorldToScreenPoint(corner);
+            min = Vector2.Min(min, projected);
+            max = Vector2.Max(max, projected);
+        }
+        Vector2 center = (min + max) * 0.5f;
+        Vector2 size = Vector2.Max(max - min + Vector2.one * (fireClickPadding * 2f), Vector2.one * fireClickMinSize);
+        return new Rect(center - size * 0.5f, size).Contains(screenPosition);
+    }
+
+    private SpriteRenderer GetFireClickVisual()
+    {
+        if (fireClickSprite != null && fireClickSprite.enabled && fireClickSprite.sprite != null &&
+            fireClickSprite.gameObject.activeInHierarchy) return fireClickSprite;
+        // The scene keeps a disabled placeholder renderer on fire; its artwork is on a child.
+        foreach (SpriteRenderer visual in fire.GetComponentsInChildren<SpriteRenderer>())
+        {
+            if (!visual.enabled || visual.sprite == null || !visual.gameObject.activeInHierarchy) continue;
+            fireClickSprite = visual;
+            return visual;
+        }
+        fireClickSprite = null;
+        return null;
+    }
+
+    private void BeginFireAim(Vector2 screenPosition)
+    {
+        pressingFire = IsPointerOnReadyFire(screenPosition);
+        pressPosition = screenPosition;
+        if (pressingFire) ShowFirePreview(Vector3.zero);
+        else if (preview != null) preview.Hide();
+    }
+
+    private void ShowFirePreview(Vector3 velocity)
+    {
+        if (preview == null) return;
+        preview.Show();
+        const int samples = 20;
+        preview.line.positionCount = samples;
+        for (int i = 0; i < samples; i++)
+            preview.line.SetPosition(i, FlightPoint(fire.position, velocity, FlightDuration * i / (samples - 1)));
     }
 
     private bool TryBurnTarget(Vector3 nextPosition)

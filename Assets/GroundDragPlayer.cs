@@ -191,7 +191,9 @@ public sealed class GroundDragPlayer : MonoBehaviour
             if (Input.GetMouseButtonDown(0))
             {
                 mousePoint.z = followCamera.WorldToScreenPoint(transform.position).z;
-                dragging = playerCollider.OverlapPoint(followCamera.ScreenToWorldPoint(mousePoint));
+                PlayerSpiritFollowers followers = GetComponent<PlayerSpiritFollowers>();
+                bool aimingFire = followers != null && followers.IsPointerOnReadyFire(mousePoint);
+                dragging = !aimingFire && playerCollider.OverlapPoint(followCamera.ScreenToWorldPoint(mousePoint));
                 lastMouseX = mousePoint.x;
                 targetX = transform.position.x;
             }
