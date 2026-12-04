@@ -15,7 +15,8 @@ public sealed class PlayerSpiritFollowers : MonoBehaviour
     private const float ReturnSpeed = 12f;
     private static readonly Vector3 Gravity = new Vector3(0f, -9.81f, 0f);
 
-    private Vector3[] offsets;
+    private enum Spirit { Fire, Stone, Wing }
+    private Spirit selectedSpirit;
     private int wingReturnFrame = -1;
 
     public void MarkWingReturnClick() => wingReturnFrame = Time.frameCount;
@@ -24,7 +25,6 @@ public sealed class PlayerSpiritFollowers : MonoBehaviour
     private StoneAbility stoneAbility;
     public float Facing => facing;
     public bool IsFireSelected => fireState != FireState.Following;
-    public bool CanSummonStone => fireState == FireState.Following && player != null && !player.IsWingActive;
     private Transform wing;
     private SpriteRenderer wingSprite;
     private Transform fire;
@@ -40,16 +40,6 @@ public sealed class PlayerSpiritFollowers : MonoBehaviour
     private float flightTime;
     private float previousX;
     private float facing = 1f;
-
-    private void Awake()
-    {
-        offsets = new Vector3[spirits.Length];
-        for (int i = 0; i < spirits.Length; i++)
-        {
-            if (spirits[i] != null)
-                offsets[i] = spirits[i].position - transform.position;
-        }
-    }
 
     private void Start()
     {
@@ -85,6 +75,7 @@ public sealed class PlayerSpiritFollowers : MonoBehaviour
                 preview = spirit.GetComponent<TrajectoryPredictor>();
             }
         }
+        SelectSpirit(Spirit.Fire);
     }
 
     private void Update()
@@ -93,60 +84,49 @@ public sealed class PlayerSpiritFollowers : MonoBehaviour
             fire == null || wing == null || stoneAbility == null)
             return;
 
-        // Derive the selection from live state, including left-click summons.
-        bool nextStone = fireState != FireState.Following;
-        bool nextWing = !nextStone && !stoneAbility.IsFollowing;
-        player.SetWingActive(false);
+        Spirit next;
+        switch (selectedSpirit)
+        {
+            case Spirit.Fire: next = Spirit.Stone; break;
+            case Spirit.Stone: next = Spirit.Wing; break;
+            default: next = Spirit.Fire; break;
+        }
+        SelectSpirit(next);
+    }
+
+    private void SelectSpirit(Spirit selected)
+    {
+        selectedSpirit = selected;
         pressingFire = false;
         if (preview != null) preview.Hide();
-        fireState = FireState.Following;
-        stoneAbility.SetSelected(false);
+        fireState = selected == Spirit.Fire ? FireState.Ready : FireState.Following;
 
-        if (nextStone)
-            stoneAbility.SetSelected(true);
-        else if (nextWing)
+        if (fire != null)
         {
-            player.SetWingActive(true);
-            wing.position = SelectedPosition(wing);
+            if (selected == Spirit.Fire) fire.position = SelectedPosition(fire);
+            fire.gameObject.SetActive(selected == Spirit.Fire);
         }
-        else
+        if (stoneAbility != null) stoneAbility.SetSelected(selected == Spirit.Stone);
+        if (player != null) player.SetWingActive(wing != null && selected == Spirit.Wing);
+        if (wing != null)
         {
-            fireState = FireState.Ready;
-            fire.position = SelectedPosition(fire);
+            if (selected == Spirit.Wing) wing.position = SelectedPosition(wing);
+            wing.gameObject.SetActive(selected == Spirit.Wing);
         }
     }
 
     private void LateUpdate()
     {
-        if (player != null && player.IsLevelComplete) return;
-        Vector3 playerPosition = transform.position;
-        float movement = playerPosition.x - previousX;
+        if (player == null || player.IsLevelComplete || player.IsShowingPillars) return;
+        float movement = transform.position.x - previousX;
         if (movement != 0f)
             facing = Mathf.Sign(movement);
-        previousX = playerPosition.x;
+        previousX = transform.position.x;
 
-        for (int i = 0; i < spirits.Length; i++)
-        {
-            if (spirits[i] == null || (spirits[i] == fire && fireState != FireState.Following) ||
-                (spirits[i] == wing && player != null && player.IsWingActive) ||
-                (spirits[i].name == "stone" && stoneAbility != null && !stoneAbility.IsFollowing))
-                continue;
-
-            Vector3 offset = offsets[i];
-            offset.x = -facing * Mathf.Abs(offset.x);
-            spirits[i].position = playerPosition + offset;
-        }
-        if (player != null && player.IsShowingPillars) return;
-        if (stoneAbility != null && !stoneAbility.IsFollowing)
-            return;
-        if (Input.GetMouseButtonDown(1))
-        {
-            if (player.IsWingActive)
-                wing.position = SelectedPosition(wing);
-            return;
-        }
-        UpdateWing(movement == 0f);
-        if (player == null || !player.IsWingActive)
+        if (Input.GetMouseButtonDown(1)) return;
+        if (selectedSpirit == Spirit.Wing)
+            UpdateWing(movement == 0f);
+        else if (selectedSpirit == Spirit.Fire)
             UpdateFire(movement == 0f);
     }
 
@@ -184,8 +164,7 @@ public sealed class PlayerSpiritFollowers : MonoBehaviour
                 player.SetWingActive(!player.IsWingActive);
         }
 
-        if (player.IsWingActive)
-            wing.position = SelectedPosition(wing);
+        wing.position = SelectedPosition(wing);
     }
 
     private void UpdateFire(bool playerStopped)
@@ -253,7 +232,6 @@ public sealed class PlayerSpiritFollowers : MonoBehaviour
                 preview.Hide();
             if (!aiming)
             {
-                fireState = FireState.Following;
                 return;
             }
             launchPosition = fire.position;

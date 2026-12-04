@@ -6,7 +6,7 @@ using UnityEngine;
 [DefaultExecutionOrder(650)]
 public sealed class RegrowingThorns : MonoBehaviour
 {
-    [Min(0.1f)] public float regrowSeconds = 5f;
+    [Min(0f), Tooltip("Seconds until regrowth. Zero burns this bush permanently.")] public float regrowSeconds = 5f;
     public Collider2D respawnLanding;
 
     private GroundDragPlayer player;
@@ -48,6 +48,12 @@ public sealed class RegrowingThorns : MonoBehaviour
     {
         if (burned || !isActiveAndEnabled) return false;
         burned = true;
+        if (regrowSeconds <= 0f)
+        {
+            gameObject.SetActive(false);
+            Destroy(gameObject);
+            return true;
+        }
         regrowAt = Time.time + Mathf.Max(0.1f, regrowSeconds);
         thorn.enabled = false;
         foreach (Renderer visual in visuals) visual.enabled = false;

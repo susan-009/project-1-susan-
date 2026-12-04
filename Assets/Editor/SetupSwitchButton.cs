@@ -9,7 +9,7 @@ using UnityEngine;
 internal static class SetupSwitchButton
 {
     private const string ImagePath = "Assets/Resources/SwitchButton/SwitchButton.png";
-    private const string ReportPath = @"C:\Users\susan\Documents\Codex\2026-11-10\d-susan-documents\work\switchvisual-button\setup-report.txt";
+    private const string ReportPath = "Library/switch-button-setup.txt";
 
     static SetupSwitchButton()
     {

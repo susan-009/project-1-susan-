@@ -9,7 +9,7 @@ using UnityEngine;
 internal static class SetupGateLever
 {
     private const string ImagePath = "Assets/Resources/GateLever/GateLever.png";
-    private const string ReportPath = @"C:\Users\susan\Documents\Codex\2026-11-10\d-susan-documents\work\gate-lever\setup-report.txt";
+    private const string ReportPath = "Library/gate-lever-setup.txt";
 
     static SetupGateLever()
     {

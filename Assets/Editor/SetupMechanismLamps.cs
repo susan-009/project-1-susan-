@@ -102,7 +102,7 @@ internal static class SetupMechanismLamps
             EditorSceneManager.MarkSceneDirty(mechanism.gameObject.scene);
             count++;
         }
-        File.WriteAllText(@"C:\Users\susan\Documents\Codex\2026-11-10\d-susan-documents\work\mechanism-lamps-setup.txt",
+        File.WriteAllText("Library/mechanism-lamps-setup.txt",
             "Sprites imported: Mechanism_Off, Mechanism_On. Newly connected mechanisms: " + count);
         var report = new StringBuilder(System.DateTime.Now.ToString("s") + "\n");
         report.AppendLine("Atlas: " + ImagePath + "; import=" + importer.userData);

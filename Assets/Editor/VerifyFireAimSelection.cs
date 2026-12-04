@@ -142,8 +142,8 @@ public static class VerifyFireAimSelection
             spriteCenter = camera.WorldToScreenPoint(visual.bounds.center);
             Invoke(followers, "TickFire", true, spriteCenter, true, false, 1f / 60f);
             Invoke(followers, "TickFire", true, spriteCenter, false, true, 1f / 60f);
-            Require(Get(followers, "fireState").ToString() == "Following" && !preview.line.enabled,
-                "Clicking without a drag must keep the existing cancel behavior.");
+            Require(Get(followers, "fireState").ToString() == "Ready" && !preview.line.enabled,
+                "Clicking without a drag must cancel aiming and leave Fire selected.");
             State(followers, "Ready");
             player.CompleteLevel();
             Require(!followers.IsPointerOnReadyFire(spriteCenter), "Completed level must reject fire aiming.");

@@ -1,14 +1,13 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 public sealed class StoneAbility : MonoBehaviour
 {
-    private enum State { Following, Ready, Flying }
+    private enum State { Following, Ready, Flying, Block }
     private State state;
+    private bool selected;
     private Transform stone;
     private SpriteRenderer visual;
-    private Sprite originalSprite;
-    private Vector3 originalScale;
-    private Color originalColor;
     private Rigidbody2D body;
     private PlayerSpiritFollowers followers;
     private GroundDragPlayer player;
@@ -17,7 +16,15 @@ public sealed class StoneAbility : MonoBehaviour
     private bool pressing;
     private Vector3 direction;
     private float remaining;
-    private Rect launchView;
+    private static readonly Vector2 ProjectileSize = new Vector2(0.7711255f, 0.3503145f);
+    private const float BlockDuration = 10f;
+    private const float SurfaceInset = 0.08f;
+    private Sprite projectileSprite;
+    private GameObject activeBlock;
+    private readonly List<SpriteRenderer> hiddenStoneSprites = new List<SpriteRenderer>();
+    private float blockExpiresAt;
+    private readonly HashSet<EarthMechanismController> activatedMechanisms = new HashSet<EarthMechanismController>();
+    private SpriteRenderer blockPreview;
     private TrajectoryPredictor preview;
 
 
@@ -30,23 +37,20 @@ public sealed class StoneAbility : MonoBehaviour
         player = GetComponent<GroundDragPlayer>();
         cameraView = player.FollowCamera;
         visual = stone.GetComponent<SpriteRenderer>();
-        originalSprite = visual.sprite;
-        originalScale = stone.localScale;
-        originalColor = visual.color;
+        projectileSprite = Resources.Load<Sprite>("StoneProjectile");
         body = stone.GetComponent<Rigidbody2D>();
         preview = stone.GetComponent<TrajectoryPredictor>();
         if (stone.TryGetComponent(out EarthSpiritCollisionReturn legacyReturn))
             legacyReturn.enabled = false;
     }
 
-    public bool IsWeightOn(Bounds plate) => false;
-
+    public bool IsWeightOn(Bounds plate) => false;
+
     public void SetSelected(bool selected)
     {
-        Recall();
-        if (!selected) return;
-        state = State.Ready;
-        stone.position = followers.SelectedPosition(stone);
+        this.selected = selected;
+        if (state != State.Block) Recall();
+        stone.gameObject.SetActive(selected);
     }
 
     private bool Hit()
@@ -61,28 +65,36 @@ public sealed class StoneAbility : MonoBehaviour
 
     private void LateUpdate()
     {
-        if (stone == null || player == null || player.IsLevelComplete || player.IsShowingPillars || cameraView == null || Input.GetMouseButtonDown(1))
-            return;
-        if (state == State.Following)
+        if (state == State.Block)
         {
-            if (Input.GetMouseButtonDown(0) && followers.CanSummonStone && player.CanToggleWing && Hit())
+            if (Time.time >= blockExpiresAt)
             {
-                state = State.Ready;
-                stone.position = followers.SelectedPosition(stone);
+                RemoveBlock();
+                RestoreStoneSprites();
+                Recall();
             }
             return;
         }
+
+        if (stone == null || player == null || player.IsLevelComplete || player.IsShowingPillars || cameraView == null || Input.GetMouseButtonDown(1))
+        {
+            pressing = false;
+            HidePreview();
+            return;
+        }
+        if (state == State.Following) return;
         if (state == State.Flying)
         {
             Physics2D.SyncTransforms();
             float step = Mathf.Min(14f * Time.deltaTime, remaining);
             foreach (RaycastHit2D hit in ShotHits(direction, step))
             {
-                if ((hit.collider.isTrigger && hit.collider.GetComponentInParent<EarthMechanismController>() == null) ||
-                    hit.collider.transform == stone ||
-                    hit.collider.transform == transform || hit.collider.GetComponentInParent<SpiritLauncher>() != null)
+                if (hit.collider.transform.IsChildOf(stone) || hit.collider.transform.IsChildOf(transform))
                     continue;
-                HandleImpact(hit);
+                ActivateMechanism(hit.collider);
+                if (hit.collider.isTrigger)
+                    continue;
+                BecomeBlock(hit);
                 return;
             }
             stone.position += direction * step;
@@ -102,88 +114,86 @@ public sealed class StoneAbility : MonoBehaviour
             Vector2 aim = (Vector2)Input.mousePosition - press;
             if (aim.sqrMagnitude >= 64f)
                 DrawPreview(aim.normalized);
-            else if (preview != null)
-                preview.Hide();
+            else
+                HidePreview();
         }
         if (pressing && Input.GetMouseButtonUp(0))
         {
             pressing = false;
-            if (preview != null) preview.Hide();
+            HidePreview();
             Vector2 drag = (Vector2)Input.mousePosition - press;
             if (drag.sqrMagnitude < 64f)
                 Recall();
             else
             {
                 direction = drag.normalized;
-                launchView = VisibleBounds();
-                remaining = VisibleDistance(stone.position, direction, launchView);
+                remaining = VisibleDistance(stone.position, direction, VisibleBounds());
+                activatedMechanisms.Clear();
                 state = State.Flying;
             }
         }
     }
 
-    private void HandleImpact(RaycastHit2D hit)
+    private SpriteRenderer CreateBlockVisual(string name)
     {
-        EarthMechanismController mechanism = hit.collider.GetComponentInParent<EarthMechanismController>();
-        if (mechanism != null)
-        {
-            // A projectile contact activates the puzzle; the player stays in place.
-            if (mechanism.isActiveAndEnabled) mechanism.Activate();
-            Recall();
-            return;
-        }
+        GameObject block = new GameObject(name);
+        UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(block, stone.gameObject.scene);
+        SpriteRenderer renderer = block.AddComponent<SpriteRenderer>();
+        renderer.sprite = projectileSprite != null ? projectileSprite : visual.sprite;
+        renderer.sharedMaterial = visual.sharedMaterial;
+        renderer.sortingLayerID = visual.sortingLayerID;
+        renderer.sortingOrder = visual.sortingOrder;
+        Vector2 spriteSize = renderer.sprite.bounds.size;
+        block.transform.localScale = new Vector3(ProjectileSize.x / spriteSize.x, ProjectileSize.y / spriteSize.y, 1f);
+        return renderer;
+    }
 
-        if (TryFindExit(hit.collider, hit.point, hit.normal, launchView, out Vector3 exit))
-            player.RelocateByStone(exit);
-        Recall();
+    private void PlaceBlock(Transform block, RaycastHit2D hit)
+    {
+        Vector2 normal = hit.normal.normalized;
+        Vector2 center = hit.point + normal * (ProjectileSize.x * 0.5f - SurfaceInset);
+        float angle = Mathf.Atan2(normal.y, normal.x) * Mathf.Rad2Deg;
+        block.SetPositionAndRotation(new Vector3(center.x, center.y, stone.position.z), Quaternion.Euler(0f, 0f, angle));
+    }
+
+    private void BecomeBlock(RaycastHit2D hit)
+    {
+        SpriteRenderer renderer = CreateBlockVisual("Stone Block");
+        GameObject block = renderer.gameObject;
+        PlaceBlock(block.transform, hit);
+        BoxCollider2D collider = block.AddComponent<BoxCollider2D>();
+        collider.offset = renderer.sprite.bounds.center;
+        collider.size = renderer.sprite.bounds.size;
+
+        Transform fragments = StoneBlockDissolve.Begin(renderer, BlockDuration);
+        WingLiftPlatform lift = hit.collider.GetComponentInParent<WingLiftPlatform>();
+        if (lift != null) lift.AttachBlock(collider, fragments);
+        activeBlock = block;
+        stone.position = block.transform.position;
+        foreach (SpriteRenderer spriteRenderer in stone.GetComponentsInChildren<SpriteRenderer>(true))
+        {
+            if (spriteRenderer.forceRenderingOff) continue;
+            spriteRenderer.forceRenderingOff = true;
+            hiddenStoneSprites.Add(spriteRenderer);
+        }
+        blockExpiresAt = Time.time + BlockDuration;
+        state = State.Block;
+
+    }
+
+    private void ActivateMechanism(Collider2D collider)
+    {
+        EarthMechanismController mechanism = collider.GetComponentInParent<EarthMechanismController>();
+        if (mechanism != null && mechanism.isActiveAndEnabled && activatedMechanisms.Add(mechanism))
+            mechanism.Activate();
     }
 
     private RaycastHit2D[] ShotHits(Vector2 aim, float distance)
     {
         float radius = Mathf.Min(visual.bounds.extents.x, visual.bounds.extents.y);
         RaycastHit2D[] hits = Physics2D.CircleCastAll(stone.position, radius, aim, distance);
-        System.Array.Sort(hits, (first, second) =>
-        {
-            // Prefer a mechanism attached flush to the wall within a small contact tolerance.
-            float firstDistance = first.distance -
-                (first.collider.GetComponentInParent<EarthMechanismController>() != null ? 0.02f : 0f);
-            float secondDistance = second.distance -
-                (second.collider.GetComponentInParent<EarthMechanismController>() != null ? 0.02f : 0f);
-            return firstDistance.CompareTo(secondDistance);
-        });
+        System.Array.Sort(hits, (first, second) => first.distance.CompareTo(second.distance));
         return hits;
-    }
-
-    private bool TryFindExit(Collider2D wall, Vector2 entry, Vector2 surfaceNormal, Rect view, out Vector3 exit)
-    {
-        exit = Vector3.zero;
-        CapsuleCollider2D ball = GetComponent<CapsuleCollider2D>();
-        Vector2 halfSize = ball.bounds.extents;
-        Vector2 centerOffset = ball.bounds.center - transform.position;
-        Vector2 exitDirection = surfaceNormal;
-        float startDistance = Mathf.Abs(surfaceNormal.x) * halfSize.x +
-            Mathf.Abs(surfaceNormal.y) * halfSize.y + 0.04f;
-        float maxDistance = startDistance + 0.3f;
-        for (float distance = startDistance; distance <= maxDistance; distance += 0.1f)
-        {
-            Vector2 candidate = entry + exitDirection * distance;
-            if (candidate.x - halfSize.x < view.xMin || candidate.x + halfSize.x > view.xMax ||
-                candidate.y - halfSize.y < view.yMin || candidate.y + halfSize.y > view.yMax)
-                continue;
-            if (wall.OverlapPoint(candidate))
-                continue;
-            bool clear = true;
-            foreach (Collider2D other in PlayerCapsuleShape.OverlapAll(ball, candidate, 0.02f))
-            {
-                if (!other.isTrigger && other != ball && other.transform != stone &&
-                    other.GetComponentInParent<SpiritLauncher>() == null)
-                    clear = false;
-            }
-            if (!clear) continue;
-            exit = new Vector3(candidate.x - centerOffset.x, candidate.y - centerOffset.y, transform.position.z);
-            return true;
-        }
-        return false;
     }
 
     private Rect VisibleBounds()
@@ -215,28 +225,43 @@ public sealed class StoneAbility : MonoBehaviour
         float distance = VisibleDistance(stone.position, aim, view);
         if (distance <= 0f)
         {
-            preview.Hide();
+            HidePreview();
             return;
         }
+        bool hasImpact = false;
         Vector3 end = stone.position + (Vector3)aim * distance;
-        Vector3 exit = end;
-        bool hasExit = false;
         foreach (RaycastHit2D hit in ShotHits(aim, distance))
         {
-            if ((hit.collider.isTrigger && hit.collider.GetComponentInParent<EarthMechanismController>() == null) ||
-                    hit.collider.transform == stone ||
-                hit.collider.transform == transform || hit.collider.GetComponentInParent<SpiritLauncher>() != null)
+            if (hit.collider.isTrigger || hit.collider.transform.IsChildOf(stone) || hit.collider.transform.IsChildOf(transform))
                 continue;
+            hasImpact = true;
+            if (blockPreview == null)
+            {
+                blockPreview = CreateBlockVisual("Stone Block Preview");
+                blockPreview.color = new Color(1f, 1f, 1f, 0.45f);
+                blockPreview.sortingOrder++;
+            }
+            PlaceBlock(blockPreview.transform, hit);
             end = new Vector3(hit.point.x, hit.point.y, stone.position.z);
-            hasExit = hit.collider.GetComponentInParent<EarthMechanismController>() == null &&
-                TryFindExit(hit.collider, hit.point, hit.normal, view, out exit);
             break;
         }
+        if (blockPreview != null) blockPreview.enabled = hasImpact;
         preview.Show();
-        preview.line.positionCount = hasExit ? 3 : 2;
+        preview.line.positionCount = 2;
         preview.line.SetPosition(0, stone.position);
         preview.line.SetPosition(1, end);
-        if (hasExit) preview.line.SetPosition(2, exit);
+    }
+
+    private void HidePreview()
+    {
+        if (preview != null) preview.Hide();
+        if (blockPreview != null) blockPreview.enabled = false;
+    }
+
+    private void OnDisable()
+    {
+        pressing = false;
+        HidePreview();
     }
 
     private void Recall()
@@ -247,12 +272,34 @@ public sealed class StoneAbility : MonoBehaviour
             body.simulated = false;
         }
 
-        stone.localScale = originalScale;
-        visual.sprite = originalSprite;
-        visual.color = originalColor;
-        state = State.Following;
+        state = selected ? State.Ready : State.Following;
+        if (selected) stone.position = followers.SelectedPosition(stone);
         pressing = false;
-        if (preview != null) preview.Hide();
+        HidePreview();
+    }
+
+    private void RemoveBlock()
+    {
+        if (activeBlock == null) return;
+        activeBlock.SetActive(false);
+        Destroy(activeBlock);
+        activeBlock = null;
+    }
+
+    private void RestoreStoneSprites()
+    {
+        foreach (SpriteRenderer spriteRenderer in hiddenStoneSprites)
+        {
+            if (spriteRenderer != null) spriteRenderer.forceRenderingOff = false;
+        }
+        hiddenStoneSprites.Clear();
+    }
+
+    private void OnDestroy()
+    {
+        if (blockPreview != null) Destroy(blockPreview.gameObject);
+        RemoveBlock();
+        RestoreStoneSprites();
     }
 
     private void OnApplicationFocus(bool focused)
@@ -260,12 +307,7 @@ public sealed class StoneAbility : MonoBehaviour
         if (!focused)
         {
             pressing = false;
-            if (preview != null) preview.Hide();
+            HidePreview();
         }
     }
-}
-
-
-
-
-
+}
