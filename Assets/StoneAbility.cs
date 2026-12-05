@@ -165,7 +165,8 @@ public sealed class StoneAbility : MonoBehaviour
         collider.offset = renderer.sprite.bounds.center;
         collider.size = renderer.sprite.bounds.size;
 
-        Transform fragments = StoneBlockDissolve.Begin(renderer, BlockDuration);
+        Transform fragments = StoneBlockDissolve.Begin(renderer, collider, BlockDuration,
+            followers.StoneDebrisSize, followers.StoneDebrisFallSpeed, followers.StoneDebrisPerSecond);
         WingLiftPlatform lift = hit.collider.GetComponentInParent<WingLiftPlatform>();
         if (lift != null) lift.AttachBlock(collider, fragments);
         activeBlock = block;

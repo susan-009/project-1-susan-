@@ -28,6 +28,7 @@ public sealed class GroundDragPlayer : MonoBehaviour
     private SpriteRenderer[] wingJumpDots;
     private float verticalSpeed;
     private float dashRemaining;
+    private float dashHorizontalSpeed;
 
     private bool stoneAnchored;
 
@@ -271,7 +272,9 @@ public sealed class GroundDragPlayer : MonoBehaviour
                         stoneAnchored = false;
                         wingAirborne = true;
                         wingSlamming = jet.y < 0f;
-                        verticalSpeed = jet.y * wingJumpSpeed;
+                        float launchSpeed = Mathf.Lerp(wingJumpSpeed, wingDashSpeed, Mathf.Abs(jet.x));
+                        verticalSpeed = jet.y * launchSpeed;
+                        dashHorizontalSpeed = Mathf.Abs(jet.x) * launchSpeed;
                         dashRemaining = jet.x * wingDashDistance;
                     }
                 }
@@ -283,7 +286,7 @@ public sealed class GroundDragPlayer : MonoBehaviour
         float dt = Time.deltaTime;
         if (dashRemaining != 0f)
         {
-            float step = Mathf.MoveTowards(0f, dashRemaining, wingDashSpeed * dt);
+            float step = Mathf.MoveTowards(0f, dashRemaining, dashHorizontalSpeed * dt);
             if (MoveWingStep(Vector2.right * step))
                 dashRemaining = 0f;
             else
@@ -323,23 +326,67 @@ public sealed class GroundDragPlayer : MonoBehaviour
         Vector2 center = followCamera.WorldToScreenPoint(transform.position);
         Vector2 offset = mouse - center;
         if (offset.sqrMagnitude < 24f * 24f) return Vector2.zero;
-        return Mathf.Abs(offset.x) > Mathf.Abs(offset.y)
-            ? Vector2.left * Mathf.Sign(offset.x)
-            : Vector2.down * Mathf.Sign(offset.y);
+        return -offset.normalized;
     }
+
+    private Texture2D wingJetIndicator;
 
     private void OnGUI()
     {
-        if (!enabled || !wingActive || followCamera == null || IsShowingPillars) return;
-        Vector2 direction = WingJetDirection();
-        if (direction == Vector2.zero) return;
-        string arrow = direction.x > 0f ? "→" : direction.x < 0f ? "←" :
-            direction.y > 0f ? "↑" : "↓";
+        if (Event.current.type != EventType.Repaint || !enabled || !wingActive ||
+            followCamera == null || IsShowingPillars) return;
+
+        Vector2 jet = WingJetDirection();
+        if (jet == Vector2.zero) return;
+
         Vector2 mouse = Input.mousePosition;
-        GUIStyle style = new GUIStyle(GUI.skin.label);
-        style.fontSize = 28;
-        style.normal.textColor = wingJumpsUsed < WingJumpLimit ? Color.cyan : Color.gray;
-        GUI.Label(new Rect(mouse.x + 16f, Screen.height - mouse.y - 35f, 60f, 50f), arrow, style);
+        Vector2 towardPlayer = (Vector2)followCamera.WorldToScreenPoint(transform.position) - mouse;
+        Vector2 direction = new Vector2(jet.x, -jet.y);
+        Vector2 baseCenter = new Vector2(mouse.x, Screen.height - mouse.y) + direction * 7f;
+        float length = Mathf.Min(44f, towardPlayer.magnitude - 10f);
+        const float width = 28f;
+
+        if (wingJetIndicator == null) wingJetIndicator = CreateWingJetIndicator();
+        Matrix4x4 previousMatrix = GUI.matrix;
+        Color previousColor = GUI.color;
+        GUIUtility.RotateAroundPivot(Mathf.Atan2(direction.y, direction.x) * Mathf.Rad2Deg, baseCenter);
+        GUI.color = wingJumpsUsed < WingJumpLimit ? new Color(0.42f, 1f, 1f) : Color.gray;
+        GUI.DrawTexture(new Rect(baseCenter.x, baseCenter.y - width * 0.5f, length, width), wingJetIndicator);
+        GUI.color = previousColor;
+        GUI.matrix = previousMatrix;
+    }
+
+    private static Texture2D CreateWingJetIndicator()
+    {
+        const int length = 128;
+        const int width = 80;
+        var texture = new Texture2D(length, width, TextureFormat.RGBA32, false)
+        {
+            wrapMode = TextureWrapMode.Clamp,
+            filterMode = FilterMode.Bilinear
+        };
+        var pixels = new Color32[length * width];
+        for (int x = 0; x < length; x++)
+        {
+            float progress = (x + 0.5f) / length;
+            float halfWidth = (width * 0.5f - 1f) * Mathf.Pow(1f - progress, 1.65f);
+            for (int y = 0; y < width; y++)
+            {
+                float sideInset = halfWidth - Mathf.Abs(y + 0.5f - width * 0.5f);
+                float edgeInset = Mathf.Min(sideInset, x);
+                float coverage = Mathf.Clamp01(sideInset + 0.5f);
+                float alpha = coverage * Mathf.Lerp(0.95f, 0.32f, Mathf.SmoothStep(0f, 1f, edgeInset / 3f));
+                pixels[y * length + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(alpha * 255f));
+            }
+        }
+        texture.SetPixels32(pixels);
+        texture.Apply(false, true);
+        return texture;
+    }
+
+    private void OnDestroy()
+    {
+        if (wingJetIndicator != null) Destroy(wingJetIndicator);
     }
 
     private bool MoveWingStep(Vector2 step)

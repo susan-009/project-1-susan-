@@ -8,6 +8,14 @@ public sealed class PlayerSpiritFollowers : MonoBehaviour
     private float fireClickPadding = 18f;
     [SerializeField, Min(1f), Tooltip("Minimum width and height in screen pixels of selected fire's click area.")]
     private float fireClickMinSize = 48f;
+    [Header("Stone Block Debris")]
+    [SerializeField, Min(0f)] private float stoneDebrisSize = 0.045f;
+    [SerializeField, Min(0f)] private float stoneDebrisFallSpeed = 1.2f;
+    [SerializeField, Range(0, 60)] private int stoneDebrisPerSecond = 9;
+
+    public float StoneDebrisSize => stoneDebrisSize;
+    public float StoneDebrisFallSpeed => stoneDebrisFallSpeed;
+    public int StoneDebrisPerSecond => stoneDebrisPerSecond;
     private enum FireState { Following, Ready, Flying, Returning }
 
     private const float DragThreshold = 8f;

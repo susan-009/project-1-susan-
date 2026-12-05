@@ -12245,6 +12245,9 @@ MonoBehaviour:
   - {fileID: 2027705674}
   fireClickPadding: 18
   fireClickMinSize: 48
+  stoneDebrisSize: 0.12
+  stoneDebrisFallSpeed: 1.2
+  stoneDebrisPerSecond: 13
 --- !u!70 &4100000002
 CapsuleCollider2D:
   m_ObjectHideFlags: 0
