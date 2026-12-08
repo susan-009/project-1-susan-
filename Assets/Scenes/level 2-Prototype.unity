@@ -3859,7 +3859,7 @@ Transform:
   m_GameObject: {fileID: 875866461}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 0.006, y: 0.049, z: 0}
+  m_LocalPosition: {x: -0.009, y: 0.049, z: 0}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
@@ -6227,10 +6227,9 @@ MonoBehaviour:
   ground: {fileID: 64274114}
   followCamera: {fileID: 1280964468}
   cameraSmoothTime: 0.15
-  moveSpeed: 5
-  wingJumpSpeed: 9
-  wingDashDistance: 2.5
-  wingDashSpeed: 16
+  wingDashDistance: 2.1
+  wingDashSpeed: 11
+  debugWingDash: 1
 --- !u!212 &1286862948
 SpriteRenderer:
   m_ObjectHideFlags: 0
