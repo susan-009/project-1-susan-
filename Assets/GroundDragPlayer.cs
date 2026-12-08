@@ -15,8 +15,6 @@ public sealed class GroundDragPlayer : MonoBehaviour
     private bool wingActive;
     private bool wingSlamming;
     private bool wingPointerHeld;
-    private bool wingPointerDragged;
-    private Vector2 wingPointerStart;
     private bool wingAirborne;
     private const int WingJumpLimit = 3;
     private int wingJumpsUsed;
@@ -180,8 +178,18 @@ public sealed class GroundDragPlayer : MonoBehaviour
 
     private void Update()
     {
+        if (debugWingDash && (Input.GetMouseButtonDown(0) || Input.GetMouseButtonUp(0)))
+        {
+            Vector2 mouse = Input.mousePosition;
+            Vector2 center = followCamera.WorldToScreenPoint(transform.position);
+            string phase = Input.GetMouseButtonDown(0) ? "press" : "release";
+            Debug.Log($"[Wing Dash] frame={Time.frameCount} {phase} mouse={mouse} center={center} " +
+                $"inside={followCamera.pixelRect.Contains(mouse)} aimDistance={Vector2.Distance(mouse, center):F1}px " +
+                $"wing={wingActive} held={wingPointerHeld} charges={WingJumpLimit - wingJumpsUsed} " +
+                $"rightClick={Input.GetMouseButtonDown(1)} complete={IsLevelComplete} cutscene={IsShowingPillars} " +
+                $"player={transform.position}", this);
+        }
         if (IsLevelComplete || IsShowingPillars) return;
-        if (debugWingDash && (Input.GetMouseButtonDown(0) || Input.GetMouseButtonUp(0))) Debug.Log($"[Wing Dash] frame={Time.frameCount} down={Input.GetMouseButtonDown(0)} mouse={Input.mousePosition} inside={followCamera.pixelRect.Contains(Input.mousePosition)} wing={wingActive} held={wingPointerHeld} charges={WingJumpLimit - wingJumpsUsed}", this);
         // Ordinary forms use the current scene surfaces, just like a stone landing.
         if (!wingActive)
         {
@@ -226,34 +234,32 @@ public sealed class GroundDragPlayer : MonoBehaviour
             else if (followCamera.pixelRect.Contains(mouse))
             {
                 wingPointerHeld = true;
-                wingPointerDragged = false;
-                wingPointerStart = mouse;
             }
         }
 
-        if (wingActive && wingPointerHeld &&
-            (Input.GetMouseButton(0) || Input.GetMouseButtonUp(0)))
+        if (wingActive && wingPointerHeld && Input.GetMouseButtonUp(0))
         {
-            if ((mouse - wingPointerStart).sqrMagnitude >= 64f)
-                wingPointerDragged = true;
-            if (Input.GetMouseButtonUp(0))
+            wingPointerHeld = false;
+            Vector2 jet = WingJetDirection();
+            if (debugWingDash)
             {
-                wingPointerHeld = false;
-                if (debugWingDash) Debug.Log($"[Wing Dash] release dragged={wingPointerDragged} delta={mouse - wingPointerStart} direction={WingJetDirection()} charges={WingJumpLimit - wingJumpsUsed}", this);
-                if (!wingPointerDragged && wingJumpsUsed < WingJumpLimit)
+                string outcome = wingJumpsUsed >= WingJumpLimit ? "rejected: no charges" :
+                    !followCamera.pixelRect.Contains(mouse) ? "rejected: outside camera viewport" :
+                    jet == Vector2.zero ? "rejected: inside 24 px aim dead zone" : "accepted";
+                Debug.Log($"[Wing Dash] {outcome}; direction={jet}", this);
+            }
+            if (wingJumpsUsed < WingJumpLimit)
+            {
+                if (jet != Vector2.zero)
                 {
-                    Vector2 jet = WingJetDirection();
-                    if (jet != Vector2.zero)
-                    {
-                        wingJumpsUsed++;
-                        stoneAnchored = false;
-                        wingAirborne = true;
-                        wingSlamming = jet.y < 0f;
-                        verticalSpeed = 0f;
-                        dashDirection = jet;
-                        if (debugWingDash) Debug.Log($"[Wing Dash] started direction={jet} distance={wingDashDistance} speed={wingDashSpeed}", this);
-                        dashRemaining = wingDashDistance;
-                    }
+                    wingJumpsUsed++;
+                    stoneAnchored = false;
+                    wingAirborne = true;
+                    wingSlamming = jet.y < 0f;
+                    verticalSpeed = 0f;
+                    dashDirection = jet;
+                    if (debugWingDash) Debug.Log($"[Wing Dash] started direction={jet} distance={wingDashDistance} speed={wingDashSpeed}", this);
+                    dashRemaining = wingDashDistance;
                 }
             }
         }
@@ -264,9 +270,24 @@ public sealed class GroundDragPlayer : MonoBehaviour
         if (dashRemaining > 0f)
         {
             float distance = Mathf.Min(dashRemaining, wingDashSpeed * dt);
-            bool blocked = MoveWingStep(dashDirection * distance, allowStepUp: false);
-            dashRemaining = blocked ? 0f : dashRemaining - distance;
-            if (wingHitGround)
+            dashRemaining -= distance;
+            bool landed = false;
+            for (int contact = 0; contact < 2 && distance > 0f; contact++)
+            {
+                float stepLength = (dashDirection * distance).magnitude;
+                if (!MoveWingStep(dashDirection * distance, false, out Vector2 normal, out float traveled))
+                    break;
+
+                landed |= wingHitGround;
+                distance *= 1f - traveled / stepLength;
+                dashDirection -= normal * Mathf.Min(0f, Vector2.Dot(dashDirection, normal));
+                if (dashDirection.sqrMagnitude < 0.000001f)
+                {
+                    dashRemaining = 0f;
+                    break;
+                }
+            }
+            if (landed)
             {
                 wingAirborne = false;
                 wingJumpsUsed = 0;
@@ -378,8 +399,15 @@ public sealed class GroundDragPlayer : MonoBehaviour
 
     private bool MoveWingStep(Vector2 step, bool allowStepUp = true)
     {
+        return MoveWingStep(step, allowStepUp, out _, out _);
+    }
+
+    private bool MoveWingStep(Vector2 step, bool allowStepUp, out Vector2 blockingNormal, out float allowed)
+    {
         wingHitGround = false;
         float distance = step.magnitude;
+        allowed = distance;
+        blockingNormal = Vector2.zero;
         if (distance == 0f)
             return false;
 
@@ -388,8 +416,6 @@ public sealed class GroundDragPlayer : MonoBehaviour
         Vector2 center = transform.TransformPoint(playerCollider.offset);
         const float skin = 0.003f;
         float radius = Mathf.Min(playerCollider.bounds.extents.x, playerCollider.bounds.extents.y);
-        float allowed = distance;
-        Vector2 blockingNormal = Vector2.zero;
         Collider2D blockingCollider = null;
 
         RaycastHit2D[] hits = PlayerCapsuleShape.CastAll(playerCollider, center, direction, distance + skin, -skin);
@@ -432,7 +458,9 @@ public sealed class GroundDragPlayer : MonoBehaviour
         transform.position += (Vector3)(direction * allowed);
         Physics2D.SyncTransforms();
         bool blocked = allowed < distance;
-        if (debugWingDash && !allowStepUp && blocked) Debug.Log($"[Wing Dash] blocked by {blockingCollider.name} normal={blockingNormal} requested={distance:F3} allowed={allowed:F3}", this);
+        if (debugWingDash && !allowStepUp && blocked)
+            Debug.Log($"[Wing Dash] blocked by '{blockingCollider.name}' direction={direction} " +
+                $"normal={blockingNormal} requested={distance:F4} allowed={allowed:F4} player={transform.position}", blockingCollider);
         wingHitGround = blocked && direction.y < 0f && blockingNormal.y >= 0.5f;
         return blocked;
     }
